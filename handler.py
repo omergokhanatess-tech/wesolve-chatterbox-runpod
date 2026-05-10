@@ -1,33 +1,33 @@
 """
-RunPod Serverless Handler — Chatterbox TTS with Voice Cloning
+RunPod Serverless Handler — Chatterbox TTS with Voice Cloning + Network Volume
+
+Cold start optimizasyonu: Network Volume mount edilmişse model dosyaları
+ilk download sonrası volume'da kalır, sonraki worker'lar HF'ten indirmek
+yerine volume'dan instant okur (~60s cold → ~10-15s).
 
 API Contract:
-  POST /runsync
-  body: {
-    "input": {
-      "text": "...",                        // required
-      "voice_url": "https://.../host_a.wav", // optional — reference voice
-      "exaggeration": 0.5,                  // optional, default 0.5
-      "cfg_weight": 0.5                     // optional, default 0.5
-    }
-  }
-
-  response: {
-    "output": {
-      "audio_base64": "<base64 wav>",
-      "mime": "audio/wav"
-    }
-  }
-
-Voice cloning: voice_url URL'sinden referans ses indirilir, Chatterbox
-modelinin audio_prompt_path parametresine geçilir. URL desteklenmezse
-default voice kullanılır.
+  POST /run (async) veya /runsync
+  body: { "input": { "text": "...", "voice_url": "...", ... } }
+  response: { "output": { "audio_base64": "...", "mime": "audio/wav" } }
 """
 import os
 import io
 import base64
 import tempfile
 import traceback
+
+# Network Volume mount kontrolü — varsa HF cache'ini volume'a yönlendir.
+# Cold start'ı dramatik ölçüde kısaltır (model her seferinde HF'ten indirilmez).
+VOLUME_PATH = "/runpod-volume"
+if os.path.isdir(VOLUME_PATH):
+    HF_CACHE_DIR = os.path.join(VOLUME_PATH, "huggingface")
+    os.makedirs(HF_CACHE_DIR, exist_ok=True)
+    os.environ["HF_HOME"] = HF_CACHE_DIR
+    os.environ["TRANSFORMERS_CACHE"] = HF_CACHE_DIR
+    os.environ["HF_HUB_CACHE"] = HF_CACHE_DIR
+    print(f"[handler] Volume detected, HF cache → {HF_CACHE_DIR}")
+else:
+    print("[handler] No volume mounted, using ephemeral cache (slow cold start)")
 
 import requests
 import runpod
@@ -36,7 +36,6 @@ import torchaudio
 from chatterbox.tts import ChatterboxTTS
 
 
-# Cold start'ta modeli yükle — handler her invocation'da reload yapmasın.
 print("[handler] Loading Chatterbox model...")
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MODEL = ChatterboxTTS.from_pretrained(device=DEVICE)
@@ -83,7 +82,6 @@ def handler(event):
                 cfg_weight=cfg_weight,
             )
 
-        # Tensor → WAV bytes → base64
         buf = io.BytesIO()
         torchaudio.save(buf, wav, MODEL.sr, format="wav")
         audio_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
