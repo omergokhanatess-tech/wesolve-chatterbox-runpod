@@ -1,0 +1,5 @@
+chatterbox-tts
+runpod>=1.7
+requests
+torch
+torchaudio
